@@ -1,0 +1,136 @@
+name: Service CI
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+
+jobs:
+  detect:
+    name: Detect changed services
+    runs-on: ubuntu-latest
+    outputs:
+      services: ${{ steps.collect.outputs.services }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect changes
+        id: changed
+        uses: dorny/paths-filter@v3
+        with:
+          list-files: json
+          filters: |
+            auth:
+              - 'packages/auth/**'
+            campaign:
+              - 'packages/campaign/**'
+            donation:
+              - 'packages/donation/**'
+            gateway:
+              - 'packages/gateway/**'
+            payment:
+              - 'packages/payment/**'
+            notification:
+              - 'packages/notification/**'
+            frontend:
+              - 'packages/frontend/**'
+            shared:
+              - 'package.json'
+              - 'package-lock.json'
+              - 'docker-compose.yml'
+              - 'nginx/**'
+              - 'prometheus/**'
+              - 'grafana/**'
+              - '.github/workflows/**'
+
+      - name: Resolve service matrix
+        id: collect
+        env:
+          CHANGED: ${{ steps.changed.outputs.changes }}
+        run: |
+          node <<'NODE'
+          const fs = require('fs');
+          const services = ["auth","campaign","donation","gateway","payment","notification","frontend"];
+          const changed = JSON.parse(process.env.CHANGED || '[]');
+          const selected = new Set();
+
+          for (const item of changed) {
+            if (item === 'shared') {
+              services.forEach(s => selected.add(s));
+            } else if (services.includes(item)) {
+              selected.add(item);
+            }
+          }
+
+          const result = JSON.stringify([...selected]);
+          console.log(`Services scheduled for CI: ${result}`);
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `services=${result}\n`);
+          NODE
+
+  service-ci:
+    name: Run service jobs
+    needs: detect
+    if: ${{ needs.detect.outputs.services != '[]' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        service: ${{ fromJSON(needs.detect.outputs.services) }}
+    env:
+      SERVICE_PATH: packages/${{ matrix.service }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+
+      - name: Install workspace dependencies
+        run: npm install
+
+      - name: Install service dependencies
+        run: npm install
+        working-directory: ${{ env.SERVICE_PATH }}
+
+      - name: Verify semantic version
+        id: version
+        shell: bash
+        run: |
+          VERSION=$(node -pe "require('./${SERVICE_PATH}/package.json').version")
+          if [[ ! $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Version $VERSION is not valid semver (x.y.z)"
+            exit 1
+          fi
+          echo "service_version=v$VERSION" >> $GITHUB_OUTPUT
+          echo "Service version v$VERSION"
+
+      - name: Run unit tests (if defined)
+        run: npm run test --if-present
+        working-directory: ${{ env.SERVICE_PATH }}
+
+      - name: Build Docker image with version tag
+        run: |
+          docker build \
+            -f $SERVICE_PATH/Dockerfile \
+            -t careforall/${{ matrix.service }}:${{ steps.version.outputs.service_version }} \
+            .
+
+      - name: Create GitHub release tag
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ matrix.service }}-${{ steps.version.outputs.service_version }}
+          name: ${{ matrix.service }} ${{ steps.version.outputs.service_version }}
+          body: |
+            Automated release for ${{ matrix.service }} version ${{ steps.version.outputs.service_version }}.
+            Docker image tag: careforall/${{ matrix.service }}:${{ steps.version.outputs.service_version }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+

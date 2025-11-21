@@ -1,0 +1,201 @@
+version: '3.8'
+
+services:
+  nginx:
+    image: nginx:alpine
+    container_name: api_avengers_nginx
+    ports:
+      - "443:443"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./certs:/etc/nginx/certs:ro
+    depends_on:
+      - frontend
+      - gateway
+    networks:
+      - avengers_net
+  # ---------------------------------------------------------------------------
+  # INFRASTRUCTURE
+  # ---------------------------------------------------------------------------
+  mongo:
+    image: mongo:6
+    container_name: api_avengers_mongo
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_data:/data/db
+    networks:
+      - avengers_net
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 1G
+
+  redis:
+    image: redis:alpine
+    container_name: api_avengers_redis
+    ports:
+      - "6379:6379"
+    networks:
+      - avengers_net
+
+  # ---------------------------------------------------------------------------
+  # MICROSERVICES
+  # ---------------------------------------------------------------------------
+  gateway:
+    build: ./packages/gateway
+    # Remove container_name when using replicas to avoid conflicts
+    # container_name: api_avengers_gateway
+    ports:
+      - "8000-8005:8000" # Expose range for replicas if needed locally, or just rely on internal network
+    environment:
+      - PORT=8000
+      - AUTH_SERVICE_URL=http://auth:3001
+      - CAMPAIGN_SERVICE_URL=http://campaign:3002
+      - DONATION_SERVICE_URL=http://donation:3003
+      - PAYMENT_SERVICE_URL=http://payment:3004
+    depends_on:
+      - auth
+      - campaign
+      - donation
+    networks:
+      - avengers_net
+    deploy:
+      replicas: 2
+      restart_policy:
+        condition: on-failure
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 512M
+
+  auth:
+    build: ./packages/auth
+    # container_name: api_avengers_auth
+    expose:
+      - "3001"
+    environment:
+      - PORT=3001
+      - MONGO_URI=mongodb://mongo:27017/auth_db
+      - JWT_SECRET=supersecretkey
+    depends_on:
+      - mongo
+    networks:
+      - avengers_net
+    deploy:
+      replicas: 2
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 512M
+
+  campaign:
+    build: ./packages/campaign
+    # container_name: api_avengers_campaign
+    expose:
+      - "3002"
+    environment:
+      - PORT=3002
+      - MONGO_URI=mongodb://mongo:27017/campaign_db
+    depends_on:
+      - mongo
+    networks:
+      - avengers_net
+    deploy:
+      replicas: 2
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 512M
+
+  donation:
+    build: ./packages/donation
+    # container_name: api_avengers_donation
+    expose:
+      - "3003"
+    environment:
+      - PORT=3003
+      - MONGO_URI=mongodb://mongo:27017/donation_db
+      - REDIS_URL=redis://redis:6379
+    depends_on:
+      - mongo
+      - redis
+    networks:
+      - avengers_net
+    deploy:
+      replicas: 2
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 512M
+
+  payment:
+    build: ./packages/payment
+    container_name: api_avengers_payment
+    ports:
+      - "3004:3004"
+    environment:
+      - PORT=3004
+      - SSLCOMMERZ_STORE_ID=abc69200ddeb9714
+      - SSLCOMMERZ_STORE_PASSWORD=abc69200ddeb9714@ssl
+      - DONATION_SERVICE_URL=http://donation:3003
+      - GATEWAY_URL=https://localhost
+      - FRONTEND_URL=https://localhost
+    depends_on:
+      - donation
+    networks:
+      - avengers_net
+    # Payment service has in-memory state, so we cannot scale it yet without Redis
+    deploy:
+      replicas: 1
+
+  notification:
+    build: ./packages/notification
+    container_name: api_avengers_notification
+    environment:
+      - MONGO_URI=mongodb://mongo:27017/donation_db # Reads outbox from donation DB for now
+    depends_on:
+      - mongo
+    networks:
+      - avengers_net
+
+  prometheus:
+    image: prom/prometheus
+    container_name: api_avengers_prometheus
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml
+    ports:
+      - "9090:9090"
+    networks:
+      - avengers_net
+
+  grafana:
+    image: grafana/grafana
+    container_name: api_avengers_grafana
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning
+      - ./grafana/dashboards:/var/lib/grafana/dashboards
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+    networks:
+      - avengers_net
+
+  frontend:
+    build: ./packages/frontend
+    container_name: api_avengers_frontend
+    ports:
+      - "5173:5173"
+    environment:
+      - VITE_API_URL=https://localhost
+    networks:
+      - avengers_net
+
+networks:
+  avengers_net:
+    driver: bridge
+
+volumes:
+  mongo_data:

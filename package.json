@@ -1,0 +1,25 @@
+{
+  "name": "api-avengers",
+  "version": "1.0.0",
+  "description": "Microservices Hackathon Solution",
+  "private": true,
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "start": "docker-compose up --build",
+    "stop": "docker-compose down",
+    "dev": "echo 'Run npm run dev in specific packages or use docker-compose'",
+    "dev:all": "concurrently \"npm run dev:auth\" \"npm run dev:campaign\" \"npm run dev:donation\" \"npm run dev:gateway\" \"npm run dev:frontend\"",
+    "dev:auth": "cd packages/auth && PORT=3001 MONGO_URI=mongodb://localhost:27017/auth_db JWT_SECRET=secret npm run dev",
+    "dev:campaign": "cd packages/campaign && PORT=3002 MONGO_URI=mongodb://localhost:27017/campaign_db npm run dev",
+    "dev:donation": "cd packages/donation && PORT=3003 MONGO_URI=mongodb://localhost:27017/donation_db REDIS_URL=redis://localhost:6379 npm run dev",
+    "dev:gateway": "cd packages/gateway && PORT=8000 AUTH_SERVICE_URL=http://localhost:3001 CAMPAIGN_SERVICE_URL=http://localhost:3002 DONATION_SERVICE_URL=http://localhost:3003 npm run dev",
+    "dev:frontend": "cd packages/frontend && VITE_API_URL=http://localhost:8000 npm run dev"
+  },
+  "author": "Team Avengers",
+  "license": "ISC",
+  "devDependencies": {
+    "concurrently": "^9.2.1"
+  }
+}
